@@ -601,6 +601,10 @@ AlexNet에서 **Conv 층은 4 bit까지는 정확도가 유지되고 3 bit부터
 
 정확도는 LeNet이 MNIST, 나머지가 ImageNet Top-5다. 정확도가 오히려 조금 오른 경우도 있다. 압축이 regularization처럼 작용한 것으로 본다. GoogleNet과 ResNet은 처음부터 FC가 작은 구조라 배율이 10배 정도로 작다. 가장 많이 줄어드는 것은 FC가 큰 AlexNet, VGG다 (§6.7과 같은 이유).
 
+
+순서 : PRuning을 먼저 하는게 이득이다. 
+양자화부터 하면, 불필요한 가중치들도 양자화 과정을 거치게된다. 
+또, pruning하면서 양자화된 중요한 것들도 없애는 문제가 발생할 수 있다. 
 ### 7.3 처음부터 작은 모델도 줄어드나: SqueezeNet
 
 [46:51](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=2811s) ~ [47:56](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=2876s), 슬라이드 41~42
@@ -632,10 +636,13 @@ AlexNet에서 **Conv 층은 4 bit까지는 정확도가 유지되고 3 bit부터
 (보충) memory-bound와 compute-bound — 2장 latency 식의 연장
 
 2장에서 $\text{Latency} \approx \max(T_\text{operation}, T_\text{memory})$로 정리했다. 둘 중 어느 쪽이 큰지 가르는 숫자가 **arithmetic intensity**(산술 강도)다.
+( arithmetic intensity: 재료 1 byte로 몇 번 계산하나 ) 
+
+( operation 과 memory는 동시에 진행되기에, 전체 시간은 둘 중 더 느린 시간이 정한다) 
 
 $$\text{arithmetic intensity} = \frac{\text{연산 수 (FLOP)}}{\text{메모리에서 옮긴 byte 수}}$$
 
-하드웨어에도 같은 단위의 기준점이 있다: **최대 연산 속도 ÷ 메모리 대역폭**. H100이면 $989 \text{ TFLOP/s} \div 3.35 \text{ TB/s} \approx 295$ FLOP/byte다 (숫자는 [CS231n L11 노트 §2](../../AI/computer-vision/cs231n-lecture11-large-scale-distributed-training.md)). byte 하나를 가져올 때마다 295번 넘게 계산해야 연산기가 쉬지 않는다.
+하드웨어에도 같은 단위의 기준점이 있다: **최대 연산 속도 ÷ 메모리 대역폭**. H100이면 $989 \text{ TFLOP/s} \div 3.35 \text{ TB/s} \approx 295$ FLOP/byte다 (숫자는 [CS231n L11 노트 §2](../../AI/computer-vision/cs231n-lecture11-large-scale-distributed-training.md)). byte 하나를 가져올 때마다 295번 넘게 계산해야 연산기가 쉬지 않는다. 즉, 1 byte 동안 295이기에, 295보다 작으면 memory bound, 크면 compute-bound다 
 
 ```
 arithmetic intensity
@@ -648,9 +655,9 @@ arithmetic intensity
 
 **LLM이 토큰 하나를 만들 때** 층마다 $y = Wx$를 한다. $W$가 $d \times d$이고 FP16이면
 
-- 옮기는 양: 가중치 $2d^2$ byte (입력 $x$는 $d$개뿐이라 무시)
+- 옮기는 양: 가중치 $2d^2$ byte (입력 $x$는 $d$개뿐이라 무시) 
 - 연산: $d^2$번 곱하고 더하기 = $2d^2$ FLOP
-- arithmetic intensity = **1 FLOP/byte**. 기준점 295보다 300배 낮다. 연산기는 99% 넘게 놀고 있다.
+- arithmetic intensity = **1 FLOP/byte**. 기준점 295보다 300배 낮다. 연산기는 99% 넘게 놀고 있다. (fp16이니 옮기는거에 2bytes, 계산에 곱하기 1번 + 더하기 1번이니 2 FLOP -> 비율은 1FLOP/Byte
 
 그래서 시간은 거의 "가중치 전체를 메모리에서 한 번 읽는 시간"이다. 예로 7B 모델은 FP16 가중치가 14 GB라 H100에서도 토큰 하나에 최소 $14 / 3350 \approx 4.2$ ms가 든다. 가중치를 4-bit로 줄이면 3.5 GB를 읽으면 되니 이론상 약 4배 빨라진다. 읽어 온 뒤 FP16으로 되살리는 계산이 추가되지만, 어차피 놀던 연산기가 하는 일이라 거의 공짜다. (KV cache 읽기는 빼고 가중치만 센 어림값이다.)
 
@@ -683,7 +690,7 @@ $$r = S\,(q - Z)$$
 
 $N$-bit 부호 있는 정수의 범위 (§2.1의 2의 보수):
 
-| bit | $q_\min$ | $q_\max$ |
+| bit | $q_{\min}$ | $q_{\max}$ |
 |---|---|---|
 | 2 | −2 | 1 |
 | 4 | −8 | 7 |
@@ -696,21 +703,21 @@ $N$-bit 부호 있는 정수의 범위 (§2.1의 2의 보수):
 
 실수 범위의 양 끝이 정수 범위의 양 끝에 맞아야 한다.
 
-$$r_\max = S(q_\max - Z), \qquad r_\min = S(q_\min - Z)$$
+$$r_{\max} = S(q_{\max} - Z), \qquad r_{\min} = S(q_{\min} - Z)$$
 
 두 식을 빼면 $Z$가 지워진다.
 
-$$S = \frac{r_\max - r_\min}{q_\max - q_\min} \qquad \left(= \frac{\text{실수 범위의 폭}}{\text{정수 범위의 폭}}\right)$$
+$$S = \frac{r_{\max} - r_{\min}}{q_{\max} - q_{\min}} \qquad \left(= \frac{\text{실수 범위의 폭}}{\text{정수 범위의 폭}}\right)$$
 
-예: 4×4 행렬, 2-bit. $r_\max = 2.12$, $r_\min = -1.08$이므로 $S = \dfrac{2.12 - (-1.08)}{1 - (-2)} = \dfrac{3.2}{3} \approx 1.07$
+예: 4×4 행렬, 2-bit. $r_{\max} = 2.12$, $r_{\min} = -1.08$이므로 $S = \dfrac{2.12 - (-1.08)}{1 - (-2)} = \dfrac{3.2}{3} \approx 1.07$
 
 ### 9.3 zero point $Z$ 구하기
 
 [53:32](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3212s) ~ [54:07](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3247s), 슬라이드 52~53
 
-$r_\min = S(q_\min - Z)$를 $Z$에 대해 풀고, **정수여야 하므로 반올림한다.**
+$r_{\min} = S(q_{\min} - Z)$를 $Z$에 대해 풀고, **정수여야 하므로 반올림한다.**
 
-$$Z = \text{round}\left(q_\min - \frac{r_\min}{S}\right)$$
+$$Z = \text{round}\left(q_{\min} - \frac{r_{\min}}{S}\right)$$
 
 예: $Z = \text{round}\left(-2 - \dfrac{-1.08}{1.07}\right) = \text{round}(-0.99) = -1$
 
@@ -728,10 +735,10 @@ q (2-bit)           S(q - Z) = 1.07 x (q + 1)        오차 (원래 - 되살린 
 
 슬라이드는 $q \to r$ 방향만 적었다. 실제로 양자화할 때는 반대 방향을 쓴다.
 
-$$q = \text{clamp}\Big(\text{round}\big(r / S\big) + Z,\ q_\min,\ q_\max\Big)$$
+$$q = \text{clamp}\Big(\text{round}\big(r / S\big) + Z,\ q_{\min},\ q_{\max}\Big)$$
 
 - 예: $2.09 / 1.07 = 1.96 \to 2$, $2 + (-1) = 1$. 슬라이드의 왼쪽 위 칸과 같다.
-- **clamp**(범위 밖이면 끝값으로 자르기)가 필요한 이유: $S$를 정할 때 본 값보다 큰 값이 나중에 들어오면(activation은 입력마다 다르다) 정수 범위를 넘는다. 넘친 값은 끝값에 붙인다. 일부러 $r_\max$를 실제 최댓값보다 작게 잡고 드문 큰 값을 잘라 정밀도를 얻는 방법(clipping)이 다음 강의에 나온다.
+- **clamp**(범위 밖이면 끝값으로 자르기)가 필요한 이유: $S$를 정할 때 본 값보다 큰 값이 나중에 들어오면(activation은 입력마다 다르다) 정수 범위를 넘는다. 넘친 값은 끝값에 붙인다. 일부러 $r_{\max}$를 실제 최댓값보다 작게 잡고 드문 큰 값을 잘라 정밀도를 얻는 방법(clipping)이 다음 강의에 나온다.
 
 ### 9.5 (보충) $Z$가 정수여야 하는 이유: 0은 정확해야 한다
 
@@ -833,13 +840,13 @@ int32 × int32 곱을 64-bit로 받고 shift 하나면 끝난다. MCU나 NPU처�
 
 [57:28](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3448s) ~ [59:11](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3551s), 슬라이드 57~60
 
-가중치는 대체로 **0을 중심으로 한 종 모양 분포**다 [57:28](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3448s). 그러면 실수 0을 정수 0에 그대로 두어도($Z_W = 0$) 손해가 별로 없다. 실수 범위를 $[-|r|_\max,\ |r|_\max]$로 대칭으로 잡는다.
+가중치는 대체로 **0을 중심으로 한 종 모양 분포**다 [57:28](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3448s). 그러면 실수 0을 정수 0에 그대로 두어도($Z_W = 0$) 손해가 별로 없다. 실수 범위를 $[-|r|_{\max},\ |r|_{\max}]$로 대칭으로 잡는다.
 
 ![Symmetric 양자화, full range mode (슬라이드 59)](assets/efficientml-l5-s59-symmetric.png)
 
-$r_\min = S(q_\min - Z)$에 $r_\min = -|r|_\max$, $Z = 0$, $q_\min = -2^{N-1}$을 넣으면
+$r_{\min} = S(q_{\min} - Z)$에 $r_{\min} = -|r|_{\max}$, $Z = 0$, $q_{\min} = -2^{N-1}$을 넣으면
 
-$$S = \frac{|r|_\max}{2^{N-1}}$$
+$$S = \frac{|r|_{\max}}{2^{N-1}}$$
 
 이다. $S$를 구하는 식이 훨씬 간단해지고, 무엇보다 10.2 표의 실행 중 추가 항 $-Z_W q_X$가 사라진다 [58:04](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3484s).
 
@@ -847,8 +854,8 @@ $$q_Y = \frac{S_W S_X}{S_Y}\,\big(q_W q_X - Z_X q_W\big) + Z_Y$$
 
 (보충) full range와 restricted range
 
-- 슬라이드의 "full range mode"는 $q_\min = -128$에 맞춘다. 그러면 $+|r|_\max$는 $+128$로 가야 하는데 int8의 최대는 127이라 **양수 쪽 끝 한 칸은 잘린다**.
-- 그래서 실제 프레임워크는 가중치를 **$[-127, 127]$로만 쓰고 $S = |r|_\max / 127$로 잡는 경우가 많다(restricted range).** −128 한 칸을 버리는 대신 양쪽이 정확히 대칭이 된다. TFLite의 int8 규격도 가중치를 이렇게 정한다.
+- 슬라이드의 "full range mode"는 $q_{\min} = -128$에 맞춘다. 그러면 $+|r|_{\max}$는 $+128$로 가야 하는데 int8의 최대는 127이라 **양수 쪽 끝 한 칸은 잘린다**.
+- 그래서 실제 프레임워크는 가중치를 **$[-127, 127]$로만 쓰고 $S = |r|_{\max} / 127$로 잡는 경우가 많다(restricted range).** −128 한 칸을 버리는 대신 양쪽이 정확히 대칭이 된다. TFLite의 int8 규격도 가중치를 이렇게 정한다.
 
 **activation은 대칭으로 하면 안 된다** — 영상 마지막 질문 [63:13](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3793s)
 
@@ -1001,7 +1008,7 @@ q_W (int8) --+    int8 곱          ^             M0, >>n      ^
 | [26:06](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=1566s) | 슬라이드 21의 E2M1 `0111` = 1은 오타, 실제로 6이다 (§4.3) |
 | [39:20](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=2360s) | "합이냐 평균이냐" 질문. 강사는 경험적으로 답했고, chain rule로는 합이 정확하다 (§6.4) |
 | [48:28](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=2908s) | "memory-bound라 FP16 계산이어도 괜찮다"는 한 문장. 이 강의에서 LLM과 가장 직접 이어지는 말이다 (§8) |
-| [53:32](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3212s) | "Q min is −1.08"이라고 말하지만 $r_\min$(실수 최솟값)이다. $Z$의 답은 슬라이드 53대로 −1이다 (§9.3) |
+| [53:32](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3212s) | "Q min is −1.08"이라고 말하지만 $r_{\min}$(실수 최솟값)이다. $Z$의 답은 슬라이드 53대로 −1이다 (§9.3) |
 | [54:43](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3283s) ~ [61:28](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3688s) | 정수 행렬곱 유도 전체. Lab 2 전에 슬라이드 54~64를 한 장씩 넘기며 §10~12와 같이 본다 |
 | [63:13](https://www.youtube.com/watch?v=ymAzUz3qlIA&t=3793s) | "절반을 버린다"는 답. activation을 asymmetric으로 하는 이유다 (§11 그림) |
 | 슬라이드 66 | 출력 "$q_W$"는 $q_Y$의 오타다 (§12.2) |
